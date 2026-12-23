@@ -177,7 +177,12 @@ def main() -> None:
     gmap.objects.ground_clear_m = cfg.get("object_ground_clear_m", 0.0)
     gmap.objects.fuzz_frac = cfg.get("object_fuzz_frac", 0.0)
     W, H = cfg.get("render_w", 720), cfg.get("render_h", 405)
-    cam = OrbitCamera(hfov_deg=cfg.get("hfov_deg", 75.0))
+    cam = OrbitCamera(
+        distance=float(cfg.get("cam_distance", 12.0)),
+        height=float(cfg.get("cam_height", 5.5)),
+        look_ahead=float(cfg.get("cam_look_ahead", 10.0)),
+        hfov_deg=cfg.get("hfov_deg", 75.0),
+    )
     if args.azimuth is not None:
         cam.azimuth_deg = args.azimuth
     K = intrinsics_from_fov(W, H, cam.hfov_deg)
@@ -274,14 +279,30 @@ def main() -> None:
         completion.long_body = bool(cfg.get("completion_long_body", False))  # W70
         completion.standin = bool(cfg.get("mover_standin", False))
         completion.live_texture = bool(cfg.get("standin_live_texture", False))
-    car = build_ego_car(voxel=cfg.get("car_voxel_m", 0.025))
-    car_xyz, car_rgb, car_rad = (torch.from_numpy(car[k]).to(dev) for k in ("xyz", "rgb", "radius"))
+    ego_spec = cfg.get("ego_car", "basic")
     ego_pbr = None
-    if cfg.get("ego_car", "basic") == "pbr":  # detailed crossover body, reflections of the real sky / road
-        from rv.compose.ego_car_pbr import EgoCar
+    if ego_spec in ("basic", "pbr", None):
+        car = build_ego_car(voxel=cfg.get("car_voxel_m", 0.025))
+        car_xyz, car_rgb, car_rad = (torch.from_numpy(car[k]).to(dev) for k in ("xyz", "rgb", "radius"))
+        if ego_spec == "pbr":  # detailed crossover body, reflections of the real sky / road
+            from rv.compose.ego_car_pbr import EgoCar
 
-        ego_pbr = EgoCar(dev, paint=tuple(cfg.get("ego_paint", (0.60, 0.61, 0.63))),
-                         sky_tint=float(cfg.get("ego_sky_tint", 1.0)), light=float(cfg.get("ego_light", 1.45)))
+            ego_pbr = EgoCar(dev, paint=tuple(cfg.get("ego_paint", (0.60, 0.61, 0.63))),
+                             sky_tint=float(cfg.get("ego_sky_tint", 1.0)), light=float(cfg.get("ego_light", 1.45)))
+    else:
+        from rv.compose.ego_model import build_ego_model
+
+        car = build_ego_model(
+            ego_spec,
+            num_points=int(cfg.get("ego_num_points", 55000)),
+            target_height_m=float(cfg.get("ego_height_m", 1.78)),
+            yaw_deg=float(cfg.get("ego_yaw_deg", 0.0)),
+            radius_m=float(cfg.get("ego_radius_m", 0.015)),
+            up_axis=str(cfg.get("ego_up_axis", "auto")),
+            z_offset_m=float(cfg.get("ego_z_offset_m", 0.0)),
+            x_offset_m=float(cfg.get("ego_x_offset_m", 0.0)),
+        )
+        car_xyz, car_rgb, car_rad = (torch.from_numpy(car[k]).to(dev) for k in ("xyz", "rgb", "radius"))
     ground_rgb = None
     log.info(f"device {dev}, log {h.log_id}, {h.num_ticks} ticks @ {h.tick_rate_hz:.1f} Hz, render {W}x{H}, geometry: {source.name}")
 
