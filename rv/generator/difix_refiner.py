@@ -69,7 +69,10 @@ class DifixRefiner:
         from huggingface_hub import snapshot_download
         from transformers import CLIPTextModel, CLIPTokenizer
 
-        root = snapshot_download(model, local_files_only=True)
+        try:
+            root = snapshot_download(model, local_files_only=True)
+        except Exception:
+            root = snapshot_download(model, local_files_only=False)
         import diffusers.loaders as dl
 
         if not hasattr(dl, "FromOriginalVAEMixin"):  # renamed in newer diffusers
@@ -104,7 +107,7 @@ class DifixRefiner:
         self.t = torch.tensor([timestep], device=device)
         self.dev, self.w, self.h, self.dtype = device, width, height, dtype
         self.sf = self.vae.config.scaling_factor
-        self.fast = fast and not self.ref
+        self.fast = fast and not self.ref and sys.platform != "win32"
         self.trt = None
         import os as _os
 

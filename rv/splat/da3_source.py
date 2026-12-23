@@ -156,13 +156,13 @@ class DA3Source:
             Ks = K.copy()
             Ks[:2] /= s
             d = torch.from_numpy(pred.depth[n0 + j]).to(dev).float()
-            conf = torch.from_numpy(pred.conf[n0 + j]).to(dev).float()
+            conf = torch.from_numpy(pred.conf[n0 + j]).to(dev).float() if pred.conf is not None else torch.ones_like(d)
             sky = torch.from_numpy(pred.sky[n0 + j]).to(dev).float() if pred.sky is not None else torch.zeros_like(d)
             up = lambda t, mode="bilinear": F.interpolate(t[None, None], size=(H, W), mode=mode,  # noqa: E731
                                                           align_corners=False if mode == "bilinear" else None)[0, 0]
             inv = up(1.0 / d.clamp(min=0.1))  # interpolate in inverse depth (edges stay sharper)
             depth = 1.0 / inv.clamp(min=1e-4)
-            ok = (up(conf) > torch.quantile(conf.flatten(), self.conf_pct / 100)) & (up(sky) < 0.5)
+            ok = ((up(conf) > torch.quantile(conf.flatten(), self.conf_pct / 100)) if pred.conf is not None else torch.ones((H, W), dtype=torch.bool, device=dev)) & (up(sky) < 0.5)
             if self.flat_road and seg_masks[j] is not None:
                 # flat-road prior (W40): camera-only depth puts the road at a different height every update (patchwork
                 # road); road pixels go exactly onto the ground plane of the ego frame (rear axle on the ground)

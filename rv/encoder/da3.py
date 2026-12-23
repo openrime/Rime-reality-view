@@ -46,7 +46,28 @@ def infer(net, images: list[np.ndarray], intrinsics: np.ndarray | None = None, e
     """images: list of HxWx3 uint8 RGB. Optional known intrinsics (N,3,3) / world-to-camera extrinsics (N,4,4).
     Returns the DA3 Prediction (depth N,h,w metric for metric models; extrinsics N,3x4 or 4x4 w2c; intrinsics at
     the processed resolution; sky; conf)."""
-    return net.inference(images, intrinsics=intrinsics, extrinsics=extrinsics, process_res=res)
+    if getattr(getattr(net, "model", None), "cam_enc", None) is None:
+        pred = net.inference(images, intrinsics=None, extrinsics=None, process_res=res)
+        # DA3METRIC models predict canonical depth at f=300px; scale to actual processed focal length
+        if intrinsics is not None and pred.depth is not None:
+            hp, wp = pred.depth.shape[-2:]
+            for i, im in enumerate(images):
+                sx = wp / float(im.shape[1])
+                sy = hp / float(im.shape[0])
+                f_proc = 0.5 * (float(intrinsics[i, 0, 0]) * sx + float(intrinsics[i, 1, 1]) * sy)
+                pred.depth[i] = pred.depth[i] * (f_proc / 300.0)
+        return pred
+    try:
+        return net.inference(images, intrinsics=intrinsics, extrinsics=extrinsics, process_res=res)
+    except Exception as exc:
+        if "Degenerate covariance rank" in str(exc) or "Umeyama" in str(exc):
+            return net.inference(
+                images,
+                intrinsics=intrinsics,
+                extrinsics=None,
+                process_res=res,
+            )
+        raise
 
 
 def _umeyama(src: np.ndarray, dst: np.ndarray):

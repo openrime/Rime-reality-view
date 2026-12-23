@@ -44,7 +44,8 @@ def main() -> None:
     import faulthandler
     import signal
 
-    faulthandler.register(signal.SIGUSR1, all_threads=True)  # `kill -USR1 <pid>`: print every thread's stack (hangs)
+    if hasattr(signal, "SIGUSR1"):
+        faulthandler.register(signal.SIGUSR1, all_threads=True)  # `kill -USR1 <pid>`: print every thread's stack (hangs)
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/phase1_live.yaml")
     ap.add_argument("--log_path")
