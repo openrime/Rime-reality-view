@@ -1,239 +1,153 @@
-# Open Reality View
+# Rime Reality View
 
-An independent research project inspired by Tesla's Reality View: a car's surround cameras go in as a stream, and a photorealistic
-third-person view of the car and its surroundings comes out, from a virtual camera that no physical camera occupies.
-Moving cars, trucks and pedestrians are part of the scene.
+A 360° panoramic / surround-camera third-person 3D world reconstruction & visualization runtime, built as a downstream fork of [OpenRealityView/open-reality-view](https://github.com/OpenRealityView/open-reality-view).
 
-> **This is not Tesla's method.** The project is inspired by the Reality View feature Tesla released, and it is a
-> fun, independent attempt to build something similar from public information. Tesla has described its version as
-> a generative model that paints the view directly; this project instead builds an explicit 3D world and renders
-> it. I made it to try the idea out myself and to be able to apply it to other robotics applications.
+Feed in horizon-stabilized 6-camera surround views sliced from dual-fisheye / 360° panoramic footage (or Argoverse 2 / Tesla / PandaSet logs), and **Rime Reality View** builds a causal streaming 3D Gaussian world on GPU and renders a free-viewpoint third-person view around a customizable ego model (motorcycle, road bicycle, car, or any `.glb`/`.obj`/`.ply`/`.npz` asset).
 
-> **Research and non-commercial use only.** The code is under the
-> [PolyForm Noncommercial License 1.0.0](LICENSE); commercial use needs a separate licence from the author.
-> The pipeline also downloads pretrained models and a dataset that are themselves limited to research or
-> non-commercial use. Read [`THIRD_PARTY.md`](THIRD_PARTY.md) before using any output.
+> **Research and non-commercial use only.** This fork preserves the upstream
+> [PolyForm Noncommercial License 1.0.0](LICENSE) from [OpenRealityView/open-reality-view](https://github.com/OpenRealityView/open-reality-view).
+> Pretrained models (`DA3METRIC-LARGE`, `NVIDIA Difix`, etc.) carry their own licences — see [`THIRD_PARTY.md`](THIRD_PARTY.md).
 
-![The generated view while driving](docs/reference/drive.gif)
+![Rime Reality View — Motorcyclist third-person view with Difix refinement](docs/rime/moto_difix_chase.jpg)
 
-![Graffiti street](docs/reference/current_wynwood.jpg)
+*Real-world 360° panoramic waterfront ride sliced into 6 co-located pinhole views (`front`, `left_pillar`, `right_pillar`, `left_repeater`, `right_repeater`, `back`) with horizon-leveled 6DoF poses, `DA3METRIC-LARGE` metric depth, streaming 3D Gaussians, and a custom motorcyclist ego model.*
 
-| Miami boulevard | Turn at a crossing |
-| --- | --- |
-| ![Miami](docs/reference/current_miami.jpg) | ![Turn](docs/reference/current_turn.jpg) |
+---
 
-Scenes from the Argoverse 2 Sensor Dataset, © 2021 Argo AI, LLC,
-[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). The strip on the right and below shows the
-seven input cameras; the large picture is the generated view.
+## Showcase
 
-## What it does
+| 360° Orbit Side View (Motorcyclist + Difix) | Custom Ego Swap: Road Cyclist (+ Difix) |
+| :---: | :---: |
+| ![Motorcyclist side orbit view](docs/rime/moto_difix_side.jpg) | ![Cyclist chase view](docs/rime/cyclist_difix_chase.jpg) |
 
-- **Causal.** Each output frame uses only camera frames that already exist at that moment. The replay harness
-  raises an error on any read ahead in time.
-- **A real 3D world underneath.** A streaming Gaussian map is built on the GPU while driving, so buildings, road
-  markings and parked cars hold their shape when the camera moves.
-- **Moving objects.** Tracked objects are stored in their own frame and carried along, without trails.
-- **Free camera.** Follow, orbit, front and top-down views; a browser viewer lets you fly around a saved drive.
-- **Honest limits.** See [Limitations](#limitations): this is an offline-quality mode at about 0.2 frames per
-  second, and it uses LiDAR depth and dataset boxes as stand-ins for a camera-only model.
+| Fast Mode: Projective Texture (`refine: null`, 1280×720) | Refined Mode: Single-Step Diffusion (`refine: difix`, 1024×576) |
+| :---: | :---: |
+| ![Projective texture mode](docs/rime/moto_projtex_chase.jpg) | ![Difix refined mode](docs/rime/moto_difix_chase.jpg) |
 
-## How it works
+*Bottom & right strips show the 6 synchronized surround pinhole input streams; the main viewport is the synthesized virtual third-person camera (`--tour`: chase → 360° orbit → front view).*
 
-![Pipeline overview](docs/reference/pipeline_overview.png)
+---
 
-The full diagram, with every step and the file that implements it, is in
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+## What's New in Rime Reality View
 
-## Requirements
+Built cleanly on top of upstream [`80a0db0`](https://github.com/OpenRealityView/open-reality-view/commit/80a0db0) (tracked on `upstream-main`) with minimal upstream surface area so future upstream updates can be merged cleanly:
 
-- Python 3.12 and `ffmpeg`.
-- About 5 GB of disk for one clip and the model weights; a saved world for the viewer takes 14 to 19 GB per
-  16-second clip.
-- Any of: an NVIDIA GPU with CUDA, an Apple Silicon Mac, or just a CPU. The device is picked automatically
-  (CUDA, then Apple GPU, then CPU); `RV_DEVICE=cpu` forces one.
+1. **Windows Native CUDA Support**
+   - Guards Unix-only `signal.SIGUSR1` in `scripts/run_live.py`.
+   - Disables `torch.compile` (`triton`-dependent fast path) on Windows in `rv/generator/difix_refiner.py` and falls back to online Hugging Face download when local cache is absent.
+2. **Co-located 6-Camera Panoramic Rig & `DA3METRIC-LARGE` Support**
+   - Supports monocular metric depth models (`cam_enc is None`, e.g. `depth-anything/DA3METRIC-LARGE`) with processed focal-length scaling (`f_proc / 300.0`) in `rv/encoder/da3.py`.
+   - Handles `pred.conf is None` in `rv/splat/da3_source.py`.
+   - Gracefully falls back when co-located virtual cameras (zero inter-camera baseline sliced from 360° ERP) trigger `Degenerate covariance rank` during Umeyama pose alignment.
+3. **Custom Ego 3D Model Replacement & Camera Framing**
+   - New [`rv/compose/ego_model.py`](rv/compose/ego_model.py): loads `.glb`, `.gltf`, `.obj`, `.ply`, or pre-baked `.npz` ego models into AV2 ego-frame Gaussians (`+X` forward, `+Y` left, `+Z` up, grounded at `z = 0`) with directional sunlight + hemisphere ambient shading and elliptical ground contact shadow.
+   - Configurable chase-camera framing (`cam_distance`, `cam_height`, `cam_look_ahead`) in `scripts/run_live.py` so smaller ego subjects (cyclists / motorcycles) frame naturally.
+   - Bundled ready-to-use ego assets: [`assets/cyclist.glb`](assets/cyclist.glb) and [`assets/motorcyclist.npz`](assets/motorcyclist.npz).
 
-| Hardware | Settings | What was verified |
-| --- | --- | --- |
-| NVIDIA GPU | `configs/reality_view_av2.yaml` (full quality) | Full tour renders on a DGX Spark (ARM64, 128 GB unified memory), 30 to 50 minutes per clip, including one from a fresh clone and a fresh environment. Peak memory was roughly 55 to 60 GB (system and GPU memory are shared on that machine). On a GPU with less memory use the light settings; no other GPU has been tested. |
-| CPU only | `configs/reality_view_av2_light.yaml` | A short run on a 20-core ARM CPU: about 4 seconds per tick, so roughly 20 to 25 minutes per clip at that rate. Full-quality settings are not practical on CPU. |
-| Apple Silicon | `configs/reality_view_av2_light.yaml` | Not tested with the current settings. The project started on a MacBook and the Metal code paths are still in place, but the pipeline has changed a lot since. Reports are welcome. |
+---
 
-The light settings use a smaller picture, coarser sampling, the small depth model and no repair pass, so the
-result is rougher: small gaps stay open and thinly seen surfaces are noisier.
+## Rendering Modes & Measured Performance
 
-## Install
+Verified on **Windows 11 + NVIDIA RTX 3090 (24 GB VRAM, CUDA 12.8)** on an 8-second horizon-stabilized 6-camera panoramic ride (`1008×672 × 6` input streams @ 10 Hz, `DA3METRIC-LARGE` @ 504 px):
+
+| Mode | Render Res | Config Highlights | Gaussians (Static) | Wall Time (60–80 ticks) | Peak VRAM | Notes |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| **Fast (Projective Texture)** | `1280×720` | `projective_texture: true`, `texture_memory: true`, `refine: null` | ~8.5M (80 ticks) | ~22 s (~3.7 Hz) | ~6.2 GiB | Sharp camera-projected ground/foliage, supports `--save_world` interactive 3D export |
+| **Refined (Difix)** | `1024×576` | `projective_texture: false`, `refine: difix` | ~6.5M (60 ticks) | ~38–55 s (~1.4 Hz) | ~9.0 GiB | Smoother surfaces and cleaner silhouettes via 1-step diffusion refinement |
+
+---
+
+## Quick Start (Windows / Linux)
+
+### 1. Clone & Install
 
 ```bash
-git clone https://github.com/niconielsen32/open-reality-view.git && cd open-reality-view
-curl -LsSf https://astral.sh/uv/install.sh | sh          # or use any Python 3.12 environment
-uv venv --python 3.12 .venv
-# PyTorch for your platform first (example: CUDA 13 wheels, which the DGX Spark needs)
-uv pip install --python .venv/bin/python torch torchvision --index-url https://download.pytorch.org/whl/cu130
-uv pip install --python .venv/bin/python -e ".[dev]"
-.venv/bin/python -c "import torch; print(torch.cuda.is_available())"
+git clone https://github.com/openrime/Rime-reality-view.git
+cd Rime-reality-view
+
+uv venv --python 3.11 .venv
+# Install CUDA PyTorch first (example: CUDA 12.8)
+uv pip install --python .venv/Scripts/python.exe torch torchvision --index-url https://download.pytorch.org/whl/cu128
+uv pip install --python .venv/Scripts/python.exe -e ".[dev]"
 ```
 
-Platform notes: [`docs/setup_spark.md`](docs/setup_spark.md), [`docs/setup_mac.md`](docs/setup_mac.md).
+On Linux/macOS, replace `.venv/Scripts/python.exe` with `.venv/bin/python`.
 
-## Get the data
+### 2. Swap the Ego 3D Model in Your YAML Config
 
-The demo clips are logs of the [Argoverse 2 Sensor Dataset](https://www.argoverse.org/av2.html) (validation
-split). They sit in a public bucket; no account is needed. By downloading you accept the
-[Argoverse terms of use](https://www.argoverse.org/about.html#terms-of-use) (CC BY-NC-SA 4.0, non-commercial).
+Point `ego_car` to any `.glb`, `.gltf`, `.obj`, `.ply`, or `.npz` file (instead of `"basic"` or `"pbr"`), and tighten the follow camera for two-wheelers:
+
+```yaml
+# Motorcyclist (bundled pre-baked Gaussians)
+ego_car: assets/motorcyclist.npz
+cam_distance: 6.8
+cam_height: 3.1
+cam_look_ahead: 4.2
+
+# Or Road Cyclist (bundled GLB, auto-sampled & shaded on startup)
+# ego_car: assets/cyclist.glb
+# ego_height_m: 1.78
+# ego_radius_m: 0.015
+# ego_num_points: 55000
+# ego_yaw_deg: 0.0
+# ego_up_axis: auto   # "auto", "y", or "z"
+```
+
+### 3. Run Headless Demo & Save 3D World
 
 ```bash
-./scripts/download_av2_log.sh d5fa4d54-74ba-369c-a758-636441ad7f07      # about 0.8 GB into ~/data/av2
+# Headless tour video (chase -> 360 orbit -> front) + export interactive 3D world
+python scripts/run_live.py \
+  --config path/to/your_config.yaml \
+  --headless --tour \
+  --name my_moto_demo \
+  --save_world runs/my_moto_world
 ```
 
-| Clip | Log ID | What is in it |
-| --- | --- | --- |
-| Graffiti street | `d5fa4d54-74ba-369c-a758-636441ad7f07` | Narrow street, parked cars, pedestrians |
-| Miami boulevard | `0b86f508-5df9-4a46-bc59-5b9536dbde9f` | Wide road, dense traffic, box trucks |
-| Bus clip | `bf382949-3515-3c16-b505-319442937a43` | 208 m drive at dusk, oncoming traffic |
-| Turn clip | `a7636fca-4d9e-3052-bef2-af0ce5d1df74` | 119° turn at a crossing, truck and van crossing |
+Outputs are written to `runs/<timestamp>_<name>/` (`demo.mp4`, periodic `snapshots/*.jpg`, and `metrics.json`).
 
-Any other Argoverse 2 Sensor log works the same way. List them with
-`s5cmd --no-sign-request ls "s3://argoverse/datasets/av2/sensor/val/"`.
-
-## Run
-
-One command downloads the clip if it is missing and renders the camera tour:
+### 4. Interactive 3D World Viewer
 
 ```bash
-./scripts/run_demo.sh d5fa4d54-74ba-369c-a758-636441ad7f07
+python scripts/world_viewer.py --world runs/my_moto_world --port 8765
+# Open http://localhost:8765 — drag to orbit, scroll to zoom, Space to play/pause
 ```
 
-The same thing by hand:
+---
+
+## Upstream Sync Workflow
+
+This repository tracks [OpenRealityView/open-reality-view](https://github.com/OpenRealityView/open-reality-view) as `upstream` and keeps a clean mirror branch `upstream-main` so new upstream improvements (e.g. RV-Fix, rasterizer upgrades, new geometry sources) can be pulled in cleanly:
 
 ```bash
-.venv/bin/python scripts/run_live.py --config configs/reality_view_av2.yaml \
-    --log_path ~/data/av2/d5fa4d54-74ba-369c-a758-636441ad7f07 --headless --tour --name demo
+git remote add upstream https://github.com/OpenRealityView/open-reality-view.git
+git fetch upstream
+git checkout main
+git merge upstream/main
 ```
 
-- **First run:** two pretrained models are downloaded from Hugging Face (Depth Anything V2 Large and NVIDIA
-  Difix, a few GB). Their licences are in [`THIRD_PARTY.md`](THIRD_PARTY.md).
-- **Output:** `runs/<date>_<name>/` holds `demo.mp4`, a snapshot every 10 ticks, `metrics.json` with per-stage
-  timings, the config used and the log.
-- **Duration:** about 25 minutes for a 16-second clip on a DGX Spark.
+---
 
-On a laptop or without a GPU, use the light settings (add `max_ticks: 40` to the config for a first two-second test):
+## Repository Layout
 
-```bash
-.venv/bin/python scripts/run_live.py --config configs/reality_view_av2_light.yaml \
-    --log_path ~/data/av2/d5fa4d54-74ba-369c-a758-636441ad7f07 --headless --tour --name light
+```text
+assets/        bundled custom ego 3D assets (cyclist.glb, motorcyclist.npz)
+rv/compose/    ego_model.py (custom 3D mesh/Gaussian loader), ego_car, sky, fill, projective texture
+rv/data/       causal replay harness, Argoverse 2 / PandaSet / Tesla loaders
+rv/encoder/    Depth Anything 3 (DA3 / DA3METRIC-LARGE) & multi-view geometry adapters
+rv/splat/      streaming 3D Gaussian map & rasterizers
+rv/generator/  Difix / RV-Fix / diffusion refiner wrappers
+rv/runtime/    device selection, profiler, memory guard, video writer
+scripts/       run_live.py, world_viewer.py, fly_map.py, export_world.py, video_check.py
+docs/          ARCHITECTURE.md, DESIGN.md, EXPERIMENTS.md, and docs/rime/ screenshots
 ```
 
-Useful switches:
+For full pipeline architecture and upstream experiment history, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/EXPERIMENTS.md`](docs/EXPERIMENTS.md).
 
-| Switch | Effect |
-| --- | --- |
-| `--tour` | Camera tour: follow from behind, full orbit, then from the front |
-| `--drone` | One slow rising arc around the car |
-| `--azimuth 40`, `--orbit_dps 22` | Fixed orbit angle, or a steady fly-around |
-| `--save_world DIR` | Also save the 3D world for the viewer, and the full map of the drive |
-| `RV_DEPTH_CACHE=DIR` | Cache depth-model outputs on disk; repeat runs of a clip get much faster |
-| `RV_GPU_MEM_FRAC=0.5` | Cap GPU memory use (fraction of the device) |
-| `RV_DEVICE=cpu` | Force a device (`cpu`, `mps`, `cuda`) instead of the automatic choice |
-| `RV_DUTY=0.5` | Throttle GPU load, for machines that run hot |
+---
 
-Without `--headless` a window opens; keys: `a/d` orbit, `w/s` height, `z/x` distance, `t` top-down, `r` reset,
-`q` quit.
+## Attribution & Licence
 
-## Fly around a drive in the browser
-
-```bash
-./scripts/run_demo.sh d5fa4d54-74ba-369c-a758-636441ad7f07 --save_world ~/data/worlds/wynwood
-.venv/bin/python scripts/world_viewer.py --world ~/data/worlds/wynwood --port 8765
-# open http://<machine>:8765
-```
-
-![Browser viewer](docs/reference/viewer.jpg)
-
-Drag to orbit and change height, wheel for distance, right-drag or shift-drag to move the look-at point. Space
-plays and pauses, left and right step one frame, `r` resets the camera. The viewer shows the 3D world without the
-repair pass, so it looks rougher than the video. A link can open a given moment and view, for example
-`http://<machine>:8765/?i=200&az=215&h=9&d=20` (frame, orbit angle in degrees, height and distance in metres).
-
-## The full 3D map of a drive
-
-With `--save_world`, everything the car has passed is kept as one map (`world_map.npz` in the world folder), not
-only what is within range of the car. Points that leave the live map are handed to a background thread, so the
-live loop does not slow down.
-
-![Full map of the Miami drive, seen from above](docs/reference/full_map.jpg)
-
-```bash
-# drone fly-through of the saved map: low along the route, then a circle over the whole map
-.venv/bin/python scripts/fly_map.py --world ~/data/worlds/wynwood --out wynwood_map.mp4
-# standard Gaussian-splat .ply for splat viewers and game engines
-.venv/bin/python scripts/export_world.py --world ~/data/worlds/wynwood --out wynwood.ply --voxel 0.05 --recenter
-```
-
-- **In the browser viewer:** the "Full map" button (or `m`) switches between the live map and the full map; the
-  camera can go up to 250 m high and 400 m out.
-- **Parked vehicles** are restored from the per-tick vehicle layer the first time the map is loaded (about a
-  minute, cached as `world_parked.npz`).
-- **Size:** a 16-second drive is 40 to 45 million points; at 5 cm the export is about 15 million Gaussians and 1 GB.
-- **Limits:** the road and what faces it are dense. Surfaces more than about 40 m to the side, roofs and anything
-  the cameras never saw are thin or missing, and there is no repair pass on this view.
-- **Hot or shared machines:** `--frames_dir DIR` makes the fly-through resumable, `RV_PAUSE_ABOVE_C=84` pauses it
-  while the board is hotter than that.
-
-## Check a result
-
-```bash
-.venv/bin/python -m pytest -q                              # causality, map, backend parity
-.venv/bin/python scripts/video_check.py runs/<run>         # share of pixels that pop between frames
-```
-
-`video_check.py` reports popping for the far and near half of the view and writes zoomed sheets of consecutive
-frames into the run folder.
-
-## Repository layout
-
-```
-rv/data        causal replay harness, Argoverse 2 and Tesla loaders
-rv/splat       geometry sources, streaming Gaussian map, rasterisers
-rv/encoder     depth-model fusion, own geometry nets
-rv/compose     fill, sky, own car, vehicle completion, temporal history
-rv/generator   repair pass wrappers and our own model experiments
-rv/runtime     device selection, profiler, memory guard, video writer
-scripts        run_live.py, run_demo.sh, world_viewer.py, fly_map.py, export_world.py, video_check.py, training and diagnostics
-configs        reality_view_av2.yaml (current best), live_hd.yaml (older real-time mode), Tesla camera-only settings
-docs           ARCHITECTURE.md, DESIGN.md, EXPERIMENTS.md (every experiment and its verdict), STATUS.md, setup notes
-```
-
-## Licence-clean pipeline
-
-`configs/reality_view_pandaset.yaml` runs on PandaSet (CC BY 4.0) with Depth Anything V2 Small (Apache-2.0) and
-**RV-Fix**, our own repair model (Wan 2.1 1.3B, Apache-2.0, plus our LoRA) in place of NVIDIA Difix. No
-research-only or non-commercial part is involved. How to get the data, make the training pairs, train and run:
-[`docs/open_pipeline.md`](docs/open_pipeline.md). The trained weights are not published yet.
-
-## Limitations
-
-- **Speed.** About 0.2 frames per second with every step on. The target is 18 Hz; that needs our own learned
-  models in place of the heavy steps.
-- **LiDAR and boxes.** Depth comes from LiDAR where it has returns, and moving objects come from the dataset's
-  3D boxes. Both are stand-ins for a camera-only predictor. The camera-only path on Tesla footage
-  ([`docs/tesla.md`](docs/tesla.md)) is clearly rougher.
-- **Horizon.** The map reaches 220 m where the LiDAR has returns; beyond that, and where it has none, the road
-  continues as a flat fill up to the sky.
-- **Glass and outlines.** Glass fronts are speckled and car outlines are fuzzy in places.
-- **Flicker.** Thinly observed far surfaces still change from frame to frame.
-- **Pretrained parts.** The repair pass and the depth model are third-party research models
-  ([`THIRD_PARTY.md`](THIRD_PARTY.md)).
-
-Every experiment, including the ones that failed, is logged in [`docs/EXPERIMENTS.md`](docs/EXPERIMENTS.md).
-
-## Background
-
-The design guide in [`docs/DESIGN.md`](docs/DESIGN.md) covers what is publicly known about Tesla's system, the research it
-builds on, and the phased plan toward a camera-only, real-time version.
-
-## Licence and citation
-
-- Code: [PolyForm Noncommercial 1.0.0](LICENSE). For commercial use, open an issue to ask for a licence.
-- Models and data: their own terms, summarised in [`THIRD_PARTY.md`](THIRD_PARTY.md).
-- This project is independent research. It is not affiliated with or endorsed by Tesla, Argo AI, NVIDIA or any
-  other company named here; "Reality View" is the name of Tesla's feature.
+- **Upstream project:** [OpenRealityView/open-reality-view](https://github.com/OpenRealityView/open-reality-view)
+- **Code licence:** [PolyForm Noncommercial License 1.0.0](LICENSE) (research and non-commercial use only).
+- **Pretrained models & third-party assets:** subject to their respective licences; see [`THIRD_PARTY.md`](THIRD_PARTY.md). The bundled `motorcyclist.npz` incorporates sportbike geometry adapted from *Motorcycle* by Poly by Google (CC-BY 3.0).
